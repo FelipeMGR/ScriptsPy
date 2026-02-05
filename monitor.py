@@ -2,73 +2,65 @@ import streamlit as st
 import psutil
 import time
 import pandas as pd
+from prometheus_client import start_http_server, Gauge, Counter
 
-# Configuração da página
-st.set_page_config(
-    page_title="Monitor de Sistema Python",
-    page_icon="📊",
-    layout="wide"
-)
+# --- CONFIGURAÇÃO DO PROMETHEUS ---
+# Usamos @st.cache_resource para garantir que o servidor inicie apenas UMA vez
+@st.cache_resource
+def iniciar_prometheus():
+    # Inicia o servidor na porta 8000
+    start_http_server(8000)
+    return True
 
-st.title("📊 Dashboard de Monitoramento em Tempo Real")
+# Definição das Métricas (Gauges para valores que sobem e descem)
+CPU_GAUGE = Gauge('sistema_cpu_percent', 'Uso de CPU em porcentagem')
+MEM_GAUGE = Gauge('sistema_memoria_percent', 'Uso de Memoria em porcentagem')
+# Counters para valores que sempre crescem (bytes de rede)
+NET_SENT_COUNTER = Counter('sistema_rede_enviados_bytes', 'Total de bytes enviados')
+NET_RECV_COUNTER = Counter('sistema_rede_recebidos_bytes', 'Total de bytes recebidos')
 
-# Função para pegar métricas do sistema
-def get_system_metrics():
-    # CPU
-    cpu_percent = psutil.cpu_percent(interval=1)
-    
-    # Memória
-    mem = psutil.virtual_memory()
-    mem_percent = mem.percent
-    
-    # Rede (Bytes enviados e recebidos)
-    net = psutil.net_io_counters()
-    
-    return cpu_percent, mem_percent, net
+# Inicia o servidor (se ainda não estiver rodando)
+iniciar_prometheus()
 
-# Containers para organizar o layout (Grid)
+# --- FIM DA CONFIGURAÇÃO PROMETHEUS ---
+
+st.set_page_config(page_title="Monitor + Prometheus", layout="wide")
+st.title("📊 Monitor Expondo para Prometheus")
+
+# Variáveis de estado para calcular velocidade da rede na tela (UX do Streamlit)
+if 'last_net' not in st.session_state:
+    st.session_state['last_net'] = psutil.net_io_counters()
+    st.session_state['last_time'] = time.time()
+
 placeholder = st.empty()
 
-# Listas para armazenar histórico (para os gráficos)
-# Em um projeto real, você usaria um banco de dados
-history_cpu = []
-history_mem = []
-
-# Loop principal de atualização
 while True:
-    cpu, mem, net = get_system_metrics()
+    # 1. Coleta
+    cpu = psutil.cpu_percent(interval=1)
+    mem = psutil.virtual_memory().percent
+    net = psutil.net_io_counters()
     
-    # Adicionando ao histórico (mantendo apenas os últimos 50 pontos)
-    history_cpu.append(cpu)
-    history_mem.append(mem)
-    if len(history_cpu) > 50:
-        history_cpu.pop(0)
-        history_mem.pop(0)
+    # 2. Atualiza Prometheus (Isso envia os dados para a porta 8000)
+    CPU_GAUGE.set(cpu)
+    MEM_GAUGE.set(mem)
+    # Para Counters, usamos inc() com a diferença ou set() se for valor absoluto.
+    # O Prometheus lida bem com Counters crescentes, mas aqui vamos usar o valor total absoluto:
+    NET_SENT_COUNTER._value.set(net.bytes_sent) 
+    NET_RECV_COUNTER._value.set(net.bytes_recv)
 
-    # Convertendo bytes para MB
-    bytes_sent_mb = round(net.bytes_sent / (1024 * 1024), 2)
-    bytes_recv_mb = round(net.bytes_recv / (1024 * 1024), 2)
-
+    # 3. Atualiza Dashboard Visual (Streamlit)
     with placeholder.container():
-        # Linha 1: Métricas Principais (KPIs)
-        col1, col2, col3, col4 = st.columns(4)
+        kpi1, kpi2, kpi3 = st.columns(3)
+        kpi1.metric("CPU", f"{cpu}%")
+        kpi2.metric("Memória", f"{mem}%")
         
-        col1.metric(label="Uso de CPU", value=f"{cpu}%", delta=f"{cpu - history_cpu[-2]:.1f}%" if len(history_cpu) > 1 else None)
-        col2.metric(label="Uso de Memória", value=f"{mem}%", delta_color="inverse")
-        col3.metric(label="Rede Enviada (Total)", value=f"{bytes_sent_mb} MB")
-        col4.metric(label="Rede Recebida (Total)", value=f"{bytes_recv_mb} MB")
-
-        # Linha 2: Gráficos
-        st.markdown("### Histórico de Consumo")
-        chart_col1, chart_col2 = st.columns(2)
+        # Calculo simples de velocidade para visualização
+        bytes_sent_diff = net.bytes_sent - st.session_state['last_net'].bytes_sent
+        speed_mb = round(bytes_sent_diff / 1024 / 1024, 2)
+        kpi3.metric("Upload Speed", f"{speed_mb} MB/s")
         
-        with chart_col1:
-            st.markdown("**CPU (%)**")
-            st.line_chart(pd.DataFrame(history_cpu, columns=["CPU"]))
-            
-        with chart_col2:
-            st.markdown("**Memória (%)**")
-            st.line_chart(pd.DataFrame(history_mem, columns=["Memória"]))
-            
-        time.sleep(1) # Atualiza a cada 1 segundo
-
+        # Atualiza estado anterior
+        st.session_state['last_net'] = net
+        
+        st.caption("✅ Métricas expostas em: http://localhost:8000")
+        # Pequena pausa já é feita pelo psutil.cpu_percent(interval=1)

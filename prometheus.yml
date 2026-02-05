@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s # Coleta a cada 5 segundos
+
+scrape_configs:
+  - job_name: 'meu-pc-python'
+    static_configs:
+      # IMPORTANTE: Se usar Docker no Windows/Mac, 'host.docker.internal' aponta para sua máquina local
+      # Se estiver no Linux nativo, use o IP da máquina (ex: 172.17.0.1 ou seu IP de rede)
+      - targets: ['host.docker.internal:8000']
