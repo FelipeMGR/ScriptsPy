@@ -71,3 +71,4 @@ while True:
             st.line_chart(pd.DataFrame(history_mem, columns=["Memória"]))
             
         time.sleep(1) # Atualiza a cada 1 segundo
+
